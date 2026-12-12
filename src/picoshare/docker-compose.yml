@@ -1,0 +1,168 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # PicoShare v1.5.5, the minimalist
+    # self-hosted file-sharing service
+    # (upload a file of any type and
+    # get a direct download link, with
+    # optional expiry, download
+    # passphrase and guest upload
+    # links), packaged unmodified from
+    # the upstream author's Docker Hub
+    # image mtlynch/picoshare:v1.5.5,
+    # version-pinned for amd64 and
+    # arm64 (verified from the Docker
+    # Hub API), not latest. Licence:
+    # AGPL-3.0-or-later (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt, verified
+    # identical in the archived GitHub
+    # repository and at the project's
+    # new home, codefloe.com/mtlynch/
+    # picoshare); PicoShare is a
+    # project of Michael Lynch. The
+    # optional Litestream cloud
+    # replication is not configured:
+    # no LITESTREAM_BUCKET is set, so
+    # the entrypoint starts PicoShare
+    # directly (verified live: log
+    # "Starting without litestream").
+    image: mtlynch/picoshare:v1.5.5
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Data layout in the app data
+    # folder: data/data is mounted at
+    # /data and holds the SQLite
+    # database store.db (uploaded
+    # files, settings and guest links
+    # all live in it; verified live to
+    # be written there and to survive
+    # a restart), and data/config is
+    # mounted at /config and holds
+    # only the generated shared secret
+    # file described below. Empty
+    # folders are safe: the wrapper
+    # below creates everything
+    # (verified live). No external
+    # database is needed. Privacy:
+    # your files, settings and the
+    # generated secret stay in the app
+    # data folder, and deleting that
+    # folder deletes them (a new
+    # secret is generated on the next
+    # start).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/data:/data
+      - /Volume1/DockerAppData/__APP_ID__/data/config:/config
+    # Web UI only: <NAS>:18617 (4001
+    # inside the container).
+    # Authentication, verified live:
+    # there is no default or example
+    # password. The wrapper below
+    # generates a random shared secret
+    # on first start into
+    # data/config/shared-secret.txt
+    # (mode 600) in the app data
+    # folder and points PicoShare at
+    # it through the documented
+    # PS_SHARED_SECRET_FILE variable,
+    # so read the secret there to log
+    # in and keep it secret; to change
+    # it, stop the app, edit that file
+    # and start it again. Wrong
+    # secrets are refused (401) and
+    # unauthenticated uploads and
+    # admin pages are refused (401),
+    # all verified live. Anyone who
+    # knows a file's download link
+    # can download that file without
+    # logging in, unless you set a
+    # download passphrase for it, so
+    # share links only with people
+    # you trust (verified live:
+    # unauthenticated download through
+    # the link returned the file).
+    # The connection is unencrypted
+    # HTTP, so use it only on a
+    # trusted LAN and never expose
+    # port 18617 to the internet.
+    ports:
+      - "18617:4001"
+    # No secret is written in this
+    # file: the wrapper generates the
+    # shared secret into the app data
+    # folder and PicoShare reads it
+    # from there at start, so the
+    # secret is in neither this file,
+    # the container environment nor
+    # the log (verified live: zero
+    # occurrences in the log).
+    # Third-party API disclosure:
+    # PicoShare sent no analytics or
+    # telemetry in testing and this
+    # package configures no outbound
+    # connection; the optional
+    # Litestream cloud replication
+    # stays disabled because no
+    # LITESTREAM_* settings are given.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PORT=4001
+    # user: "1000:1000" is an
+    # unprivileged user; PicoShare
+    # never runs as root in this
+    # package. The image (Alpine with
+    # bash) ships no USER of its own,
+    # but its binaries are
+    # world-executable and it only
+    # writes to /data and /config in
+    # the app data folder, so the
+    # wrapper below only prepares
+    # those files and then runs the
+    # image's own entrypoint
+    # (/app/docker-entrypoint, which
+    # execs /app/picoshare) unmodified.
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data /config
+        if [ ! -s /config/shared-secret.txt ]; then
+          od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > /config/shared-secret.txt
+          echo >> /config/shared-secret.txt
+        fi
+        chmod 600 /config/shared-secret.txt
+        PS_SHARED_SECRET_FILE=/config/shared-secret.txt
+        PORT=${PORT:-4001}
+        export PS_SHARED_SECRET_FILE PORT
+        exec /app/docker-entrypoint -db /data/store.db
+    # Healthcheck: the image ships no
+    # curl and its busybox wget could
+    # not be used as a probe in
+    # testing, so the probe uses the
+    # bash that the image itself
+    # ships (apk add bash in the
+    # upstream Dockerfile) to open a
+    # TCP connection to the web UI on
+    # loopback, send a real HTTP
+    # request and require a 200
+    # status line (verified live:
+    # exit 0 against the running
+    # server, non-zero against a
+    # wrong port). The server answers
+    # in about 2 seconds (verified
+    # live).
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4001; printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3; IFS= read -r line <&3; case \"$$line\" in *' 200 '*) exit 0;; *) exit 1;; esac"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18617
+    protocol: http
